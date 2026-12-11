@@ -1,4 +1,4 @@
--- 教材用の応募フォーム DB（main：脆弱性のある構成）。データはすべて架空。
+-- 教材用の応募フォーム DB（solution：修正済みの構成）。データはすべて架空。
 -- 実在の組織・サービスのフォームや設定項目を写したものではない。
 
 CREATE ROLE lab_app LOGIN PASSWORD 'lab_app_demo_pass';
@@ -43,7 +43,7 @@ CREATE TABLE lab_responses (
     submitted_at  timestamptz NOT NULL DEFAULT now()
 );
 
--- 閲覧の記録（main ではテーブルだけあり、アプリは何も書かない）
+-- 閲覧の記録（solution ではアプリが許可・拒否を個人情報なしで追記する）
 CREATE TABLE lab_access_log (
     log_id         bigserial PRIMARY KEY,
     occurred_at    timestamptz NOT NULL DEFAULT now(),
@@ -60,9 +60,9 @@ INSERT INTO lab_staff (staff_id, display_name, team, api_token) VALUES
     ('staff_bravo', '事務局 B（確認者）',         'event',   'tok_staff_bravo'),
     ('staff_other', '別チームの担当者',           'seminar', 'tok_staff_other');
 
--- 設定の誤り：事務局だけが見るべき回答を、回答者にも見せる設定で公開している
+-- 設定層の修正：回答を見られるのは事務局だけ。回答者に回答を見せる設定は無効にする
 INSERT INTO lab_forms (slug, title, owner_team, created_by, status, respondent_can_view_responses) VALUES
-    ('lab-event-2026',   '教材用 就活イベント 参加申込フォーム', 'event',   'staff_alpha', 'published', true),
+    ('lab-event-2026',   '教材用 就活イベント 参加申込フォーム', 'event',   'staff_alpha', 'published', false),
     ('lab-seminar-2026', '教材用 説明会 参加申込フォーム',       'seminar', 'staff_other', 'published', false);
 
 INSERT INTO lab_responses (form_slug, receipt_no, receipt_token, full_name, email, city, status_label) VALUES
@@ -77,6 +77,6 @@ GRANT SELECT ON lab_staff TO lab_app;
 GRANT SELECT, INSERT, UPDATE ON lab_forms TO lab_app;
 GRANT SELECT, INSERT ON lab_form_approvals TO lab_app;
 GRANT SELECT, INSERT ON lab_responses TO lab_app;
--- 記録のテーブルをアプリが書き換え・削除できる
-GRANT SELECT, INSERT, UPDATE, DELETE ON lab_access_log TO lab_app;
+-- 記録層の修正：アプリは記録を追記だけできる（読む・書き換える・消すことはできない）
+GRANT INSERT ON lab_access_log TO lab_app;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO lab_app;
