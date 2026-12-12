@@ -67,7 +67,7 @@ docker compose up -d --build
 ./scripts/reproduce.sh
 ```
 
-`reproduce.sh` は `/ready` の応答でこのラボの識別子（`jusnity-application-form-lab`）を確かめてから（最大40秒待ちます）、毎回ちがう目印の架空応募者を2人申し込ませ、4つの穴をそれぞれ確かめます。期待と1件でも違えば終了コード 1 で止まり、すべて成立すると `ALL VULNERABILITY REPRODUCTION CHECKS PASSED` を出します。
+`reproduce.sh` は `/ready` の応答でこのラボの識別子（`jusnity-application-form-lab`）を確かめてから（最大40秒待ちます）、毎回ちがう目印の架空応募者を合計5人申し込ませ（`lab-event-2026` に2人、検査用に作るフォームに3人）、4つの穴を [1]〜[4] の順に確かめます。公開前確認層の検査 [3] では、作成者1人の操作で公開中のフォームを2つ（`lab-probe-<目印>` と `lab-live-<目印>`。どちらも回答者に回答を見せる設定）作り、DB に残したままにします。期待と1件でも違えばその検査で終了コード 1 で止まり（後ろの検査は流れません）、すべて成立すると `ALL VULNERABILITY REPRODUCTION CHECKS PASSED` を出します。
 
 ### 2. 4つの観点（設定・認可・公開前確認・記録）を修正する
 
@@ -88,7 +88,21 @@ docker compose up -d --build
 docker compose down -v
 ```
 
-`scripts/verify_fixed.sh` は `solution` の構成専用です（`/ready` の `variant` が `hardened-solution` であることや、`solution` 固有の状態番号・エラー文言で判定します）。`main` を自分で直した場合は、`./scripts/reproduce.sh` の該当する検査が `FAIL` で止まることと、上の「2. 4つの観点」の条件（本人の完了画面・所有チームの一覧取得・承認済みフォームの公開と申込といった正常な使い方を含む）を満たすことで確かめてください。
+`scripts/verify_fixed.sh` は `solution` の構成専用です（`/ready` の `variant` が `hardened-solution` であることや、`solution` 固有の状態番号・エラー文言で判定します）。
+
+`main` を自分で直して確かめるときは、**必ず DB を作り直してから** `reproduce.sh` を流してください。
+
+```bash
+docker compose down -v
+docker compose up -d --build
+./scripts/reproduce.sh
+```
+
+- `db/init.sql` は DB が空のときにだけ流れます。`db` サービスのデータは Compose のボリュームに残るため、`down -v` をせずに `docker compose up -d --build` だけをすると、`db/init.sql` の修正（設定層の初期値や記録層の権限）が反映されず、正しく直しても `REPRODUCED [1]` などが出続けます。
+- 逆に、動いている DB だけを API（`PATCH`）や SQL で直してリポジトリのファイルを直していない場合も、DB を作り直すと元に戻ります。`down -v` のあとでも結果が変わらないことを確かめてください。
+- 前に流した `reproduce.sh` が残した検査用のフォーム（`lab-probe-*`・`lab-live-*`。回答者に回答を見せる設定のまま公開中）も `down -v` で消えます。
+
+`reproduce.sh` は最初に期待と違った検査で止まるため、たとえば設定層を直すと [1] で `FAIL` になり、[2] 以降は流れません。直した `main` では、`reproduce.sh` が `FAIL` で止まることに加えて、上の「2. 4つの観点」の条件（本人の完了画面・所有チームの一覧取得・承認済みフォームの公開と申込といった正常な使い方を含む）を層ごとに満たすことを確かめてください。
 
 ## このラボで確かめていないこと（教材の範囲）
 
