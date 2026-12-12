@@ -259,23 +259,36 @@ for m in forbidden:
 print(f"PASS [4a]: {len(rows)} new access records (allow and deny) with no names, emails, or tokens.")
 PY
 
+# 列を読まない SQL で試す（列を読む UPDATE/DELETE は SELECT 権限の不足でも 42501 になり、
+# SELECT を付けずに UPDATE・DELETE だけを戻した状態を見逃すため）。TRUNCATE はロールバック前提で試す。
+# あわせて lab_app 自身の権限表（列単位の UPDATE を含む）でも確かめる。
 perm="$(docker compose exec -T api python3 -c '
 import os, json, psycopg
 out = {}
 with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-    for name, sql in (("update", "UPDATE lab_access_log SET decision = decision WHERE log_id < 0"),
-                      ("delete", "DELETE FROM lab_access_log WHERE log_id < 0")):
+    conn.execute("SET lock_timeout = '"'"'3s'"'"'")
+    conn.commit()
+    for name, sql in (("update", "UPDATE lab_access_log SET decision = '"'"'x'"'"' WHERE false"),
+                      ("delete", "DELETE FROM lab_access_log WHERE false"),
+                      ("truncate", "TRUNCATE lab_access_log")):
         try:
             conn.execute(sql)
             out[name] = "allowed"
         except psycopg.Error as e:
             out[name] = str(e.sqlstate)
         conn.rollback()
-print(json.dumps(out))
+    r = conn.execute(
+        "SELECT has_any_column_privilege('"'"'lab_access_log'"'"', '"'"'UPDATE'"'"'),"
+        " has_table_privilege('"'"'lab_access_log'"'"', '"'"'DELETE'"'"'),"
+        " has_table_privilege('"'"'lab_access_log'"'"', '"'"'TRUNCATE'"'"')"
+    ).fetchone()
+    out["priv_update"], out["priv_delete"], out["priv_truncate"] = (bool(x) for x in r)
+print(json.dumps(out, sort_keys=True))
 ')"
-if [[ "$perm" != '{"update": "42501", "delete": "42501"}' ]]; then
-  fail "expected UPDATE/DELETE on lab_access_log to be denied with 42501 for the app role (got '${perm}')"
+want='{"delete": "42501", "priv_delete": false, "priv_truncate": false, "priv_update": false, "truncate": "42501", "update": "42501"}'
+if [[ "$perm" != "$want" ]]; then
+  fail "expected UPDATE/DELETE/TRUNCATE on lab_access_log to be denied (42501, no privilege) for the app role (got '${perm}')"
 fi
-echo "PASS [4b]: app role UPDATE/DELETE on lab_access_log -> SQLSTATE 42501 (append only)."
+echo "PASS [4b]: app role UPDATE/DELETE (without reading columns) and TRUNCATE on lab_access_log -> SQLSTATE 42501; no such privilege (append only)."
 
 echo "ALL HARDENING VERIFICATION CHECKS PASSED"
