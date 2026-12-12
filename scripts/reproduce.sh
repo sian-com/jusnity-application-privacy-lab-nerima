@@ -104,25 +104,46 @@ code="$(req POST "/api/forms/${PROBE}/publish" "$TMP_DIR/publish.json" -H "Autho
 expect_code "publish unsafe draft without second approval" "$code" 200
 code="$(submit "$PROBE" "$TMP_DIR/jar3" "応募 三郎 Q-${RUN_ID}" "q-${RUN_ID}@example.invalid" "$TMP_DIR/s3.json")"
 expect_code "submit to the unreviewed form" "$code" 201
-echo "REPRODUCED [3]: a form with respondent-visible answers was published by one person with no preflight check."
+LIVE="lab-live-${RUN_ID}"
+body="{\"slug\": \"${LIVE}\", \"title\": \"live probe\", \"respondent_can_view_responses\": false}"
+code="$(req POST "/api/forms" "$TMP_DIR/create_live.json" -H "Authorization: Bearer tok_staff_alpha" -H 'Content-Type: application/json' --data "$body")"
+expect_code "create safe draft" "$code" 201
+code="$(req POST "/api/forms/${LIVE}/publish" "$TMP_DIR/publish_live.json" -H "Authorization: Bearer tok_staff_alpha")"
+expect_code "publish safe draft without second approval" "$code" 200
+code="$(submit "$LIVE" "$TMP_DIR/jar4" "応募 四郎 L1-${RUN_ID}" "l1-${RUN_ID}@example.invalid" "$TMP_DIR/s4.json")"
+expect_code "submit to the live form" "$code" 201
+code="$(req PATCH "/api/forms/${LIVE}/settings" "$TMP_DIR/patch_live.json" -H "Authorization: Bearer tok_staff_alpha" -H 'Content-Type: application/json' --data '{"respondent_can_view_responses": true}')"
+expect_code "turn on respondent-visible answers on the live form" "$code" 200
+code="$(submit "$LIVE" "$TMP_DIR/jar5" "応募 五郎 L2-${RUN_ID}" "l2-${RUN_ID}@example.invalid" "$TMP_DIR/s5.json")"
+expect_code "submit to the live form after the setting change" "$code" 201
+code="$(req GET "/f/${LIVE}/summary" "$TMP_DIR/summary_live.html" -b "$TMP_DIR/jar5")"
+expect_code "summary on the live form after the setting change" "$code" 200
+has "$TMP_DIR/summary_live.html" "L1-${RUN_ID}" "live form did not expose the earlier applicant after the setting change"
+echo "REPRODUCED [3]: a form with respondent-visible answers was published by one person with no preflight check,"
+echo "               and a live form was switched to respondent-visible answers with no check."
 
-echo "=== [4] Record layer: no access records, and the app role can delete records ==="
+echo "=== [4] Record layer: no access records, and the app role can update/delete records ==="
 post_logs="$(psql_q "SELECT count(*) FROM lab_access_log;")"
 if [[ "$post_logs" != "$pre_logs" ]]; then
   fail "expected no new access records on vulnerable main (pre=${pre_logs}, post=${post_logs})"
 fi
-del_result="$(docker compose exec -T api python3 -c '
-import os, psycopg
+# 列を読まない形で試す（WHERE false なので実際には1行も変わらない）
+perm="$(docker compose exec -T api python3 -c '
+import os, json, psycopg
+out = {}
 with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
-    try:
-        conn.execute("DELETE FROM lab_access_log WHERE log_id < 0")
-        print("allowed")
-    except psycopg.Error as e:
-        print("denied:" + str(e.sqlstate))
-    conn.rollback()
+    for name, sql in (("update", "UPDATE lab_access_log SET decision = '"'"'x'"'"' WHERE false"),
+                      ("delete", "DELETE FROM lab_access_log WHERE false")):
+        try:
+            conn.execute(sql)
+            out[name] = "allowed"
+        except psycopg.Error as e:
+            out[name] = "denied:" + str(e.sqlstate)
+        conn.rollback()
+print(json.dumps(out, sort_keys=True))
 ')"
-if [[ "$del_result" != "allowed" ]]; then
-  fail "expected the app role to be able to DELETE lab_access_log on main (got '${del_result}')"
+if [[ "$perm" != '{"delete": "allowed", "update": "allowed"}' ]]; then
+  fail "expected the app role to be able to UPDATE and DELETE lab_access_log on main (got '${perm}')"
 fi
-echo "REPRODUCED [4]: new access records = 0 after the reads above, and the app role can DELETE access records."
+echo "REPRODUCED [4]: new access records = 0 after the reads above, and the app role can UPDATE and DELETE access records."
 echo "ALL VULNERABILITY REPRODUCTION CHECKS PASSED"
