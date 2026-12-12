@@ -67,7 +67,7 @@ docker compose up -d --build
 ./scripts/reproduce.sh
 ```
 
-`reproduce.sh` は `/ready` の応答でこのラボの識別子（`jusnity-application-form-lab`）を確かめてから（最大40秒待ちます）、毎回ちがう目印の架空応募者を2人申し込ませ、4つの穴をそれぞれ確かめます。期待と1件でも違えば終了コード 1 で止まり、すべて成立すると `ALL VULNERABILITY REPRODUCTION CHECKS PASSED` を出します。
+`reproduce.sh` は `/ready` の応答でこのラボの識別子（`jusnity-application-form-lab`）を確かめてから（最大40秒待ちます）、毎回ちがう目印の架空応募者を合計5人申し込ませ（`lab-event-2026` に2人、検査用に作るフォームに3人）、4つの穴を [1]〜[4] の順に確かめます。公開前確認層の検査 [3] では、作成者1人の操作で公開中のフォームを2つ（`lab-probe-<目印>` と `lab-live-<目印>`。どちらも回答者に回答を見せる設定）作り、DB に残したままにします。期待と1件でも違えばその検査で終了コード 1 で止まり（後ろの検査は流れません）、すべて成立すると `ALL VULNERABILITY REPRODUCTION CHECKS PASSED` を出します。
 
 ### 2. 4つの観点（設定・認可・公開前確認・記録）を修正する
 
@@ -88,7 +88,21 @@ docker compose up -d --build
 docker compose down -v
 ```
 
-`scripts/verify_fixed.sh` は `solution` の構成専用です（`/ready` の `variant` が `hardened-solution` であることや、`solution` 固有の状態番号・エラー文言で判定します）。`main` を自分で直した場合は、`./scripts/reproduce.sh` の該当する検査が `FAIL` で止まることと、上の「2. 4つの観点」の条件（本人の完了画面・所有チームの一覧取得・承認済みフォームの公開と申込といった正常な使い方を含む）を満たすことで確かめてください。
+`scripts/verify_fixed.sh` は `solution` の構成専用です（`/ready` の `variant` が `hardened-solution` であることや、`solution` 固有の状態番号・エラー文言で判定します）。
+
+`main` を自分で直して確かめるときは、**必ず DB を作り直してから** `reproduce.sh` を流してください。
+
+```bash
+docker compose down -v
+docker compose up -d --build
+./scripts/reproduce.sh
+```
+
+- `db/init.sql` は DB が空のときにだけ流れます。`db` サービスのデータは Compose のボリュームに残るため、`down -v` をせずに `docker compose up -d --build` だけをすると、`db/init.sql` の修正（設定層の初期値や記録層の権限）が反映されず、正しく直しても `REPRODUCED [1]` などが出続けます。
+- 逆に、動いている DB だけを API（`PATCH`）や SQL で直してリポジトリのファイルを直していない場合も、DB を作り直すと元に戻ります。`down -v` のあとでも結果が変わらないことを確かめてください。
+- 前に流した `reproduce.sh` が残した検査用のフォーム（`lab-probe-*`・`lab-live-*`。回答者に回答を見せる設定のまま公開中）も `down -v` で消えます。
+
+`reproduce.sh` は最初に期待と違った検査で止まるため、たとえば設定層を直すと [1] で `FAIL` になり、[2] 以降は流れません。直した `main` では、`reproduce.sh` が `FAIL` で止まることに加えて、上の「2. 4つの観点」の条件（本人の完了画面・所有チームの一覧取得・承認済みフォームの公開と申込といった正常な使い方を含む）を層ごとに満たすことを確かめてください。
 
 ## 修正の中身（`solution` ブランチ）
 
@@ -99,6 +113,8 @@ docker compose down -v
 | 3. 公開前確認層 | `app/main.py` | 公開と設定変更の前に点検（回答者に回答を見せる設定なら `409 preflight_failed`）。公開には作成者以外の同じチームの担当者の承認が要る（本人の承認と別チームの承認は `403`、承認なしは `409 second_approval_required`） | 承認済みでも危険な設定の下書きは公開できず申込も `404`。承認なし・本人承認・別チーム承認では公開できない。同じチームの2人目が承認すると公開でき、申込を受け付ける。公開中のフォームを回答者に見せる設定へ変えられず、概要画面は `403` のまま |
 | 4. 記録層 | `app/main.py`、`db/init.sql` | 回答一覧・概要画面・本人の申込の許可と拒否、フォームの作成/承認/公開/設定変更の許可と、認証・所有チーム・本人承認・点検・承認不足による拒否を `lab_access_log` に記録（入力や状態の誤り `invalid_slug`・`slug_taken`・`not_draft` は記録しない。記録するのはスタッフID・受付番号・操作・フォーム・判定・件数だけ）。`lab_app` には `lab_access_log` の `INSERT` だけを許す | 許可（スタッフの一覧取得）と拒否（応募者・未認証・別チーム・点検での公開拒否）の記録があり、氏名・メールアドレス・受付トークン・スタッフのトークンを含まない。`lab_app` の列を読まない `UPDATE`・`DELETE`（`WHERE false`）とロールバック前提の `TRUNCATE` が SQLSTATE `42501` で、`lab_app` の権限表（`has_any_column_privilege`・`has_table_privilege`）にも `UPDATE`・`DELETE`・`TRUNCATE` が無い |
 
+4つの層のほかに、`app/main.py` で `/ready` 以外のすべての応答に `Cache-Control: no-store` を付けています（申込完了画面などをブラウザや中継のキャッシュに残さないための補助。`verify_fixed.sh` では確かめていません）。
+
 `verify_fixed.sh` は毎回ちがう目印で架空の応募者とフォームを作るため、ボリュームを消さずに2回続けて流しても同じ結果になります。どの層の修正を1つ戻しても、その層の検査で終了コード 1 になります。記録層は、`main` の権限に丸ごと戻した場合だけでなく、`SELECT` を付けずに `UPDATE`・`DELETE`・`TRUNCATE` のどれか1つだけを戻した場合も検知します。`solution` の構成に `main` の `reproduce.sh` を当てると、最初の再現（概要画面からの閲覧）が `403` になり失敗します。
 
 ## このラボで確かめていないこと（教材の範囲）
@@ -106,6 +122,7 @@ docker compose down -v
 - 実在するフォームサービスの設定項目・共有範囲・画面の動きは再現していません。設定層は教材用の汎用の列1つで表しています。
 - 公開前確認層の「動作確認」は、`verify_fixed.sh` が架空の応募者を2人申し込ませて2人目から1人目が見えないことを外から確かめる形で示しています。アプリの中に自動の動作確認の仕組みは作っていません。
 - DB の最小権限は `lab_access_log` の追記だけの制限までです。アプリのロール `lab_app` は、ほかのテーブルを列単位では絞っておらず（`lab_responses` の全列を読める）、`pg_catalog` も読めます。
+- 概要画面は、フォームの設定 `respondent_can_view_responses` に従って表示・拒否します。`solution` が防ぐのは「その設定のフォームを公開すること」と「公開中のフォームをその設定へ変えること」で、DB にすでに入っている公開中のフォームの設定は書き換えません。`main` で `reproduce.sh` を流した DB を引き継ぐと、その検査用フォーム（`lab-probe-*`・`lab-live-*`）の概要画面は表示されたままになるため、ブランチを切り替えるときは必ず `docker compose down -v` で DB を作り直してください。
 - 外向きの通信の遮断やネットワークの分離は扱っていません（FastAPI は Compose の既定のネットワークにつながり、ホストには出していないだけです）。
 
 ## 関連リンク（Jusnity）
